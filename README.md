@@ -1,6 +1,13 @@
 # Vendo CSV Export API
 
-Proste API w FastAPI eksportujace zamowienia z zewnetrznego PostgreSQL do pliku CSV.
+Proste API w FastAPI eksportujace sprzedaz do pliku CSV z dwoch systemow:
+
+- Vendo (zewnetrzny PostgreSQL) – okres przed data graniczna,
+- InsERT nexo (SQL Server) – okres od daty granicznej (`NEXO_START_DATE`, domyslnie `2026-11-01`).
+
+Serwer sam kieruje zapytanie do wlasciwego systemu. Jesli zakres przechodzi przez date graniczna (np. `2026-10-15`–`2026-11-15`), jest dzielony na dwie czesci (pazdziernik z Vendo, listopad z nexo) i zwracany jako jeden plik CSV. Jesli ktorakolwiek czesc sie nie uda, API zwraca blad `502` i nie zwraca pliku. Kazdy wiersz ma w ostatniej kolumnie `Zrodlo` wartosc `Vendo` lub `nexo`. Sumy produktowe (np. `Sprzedaz netto [PLN]`) sa liczone osobno dla kazdego zrodla.
+
+Po wylaczeniu Vendo ustaw `VENDO_ENABLED=false` – zapytania obejmujace okres sprzed daty granicznej zwroca wtedy blad `409`.
 
 ## Wymagania
 
@@ -19,6 +26,8 @@ Copy-Item .env.example .env
 ```
 
 Uzupelnij dane polaczenia. Zmienna `POSTGRES_HOST` musi wskazywac adres osiagalny z kontenera. Nie uzywaj `localhost`, poniewaz wewnatrz kontenera oznacza on sam kontener API.
+
+Dla nexo uzupelnij `MSSQL_HOST`, `MSSQL_DB`, `MSSQL_USER` i `MSSQL_PASSWORD` (moze byc pusty). `MSSQL_HOST` moze zawierac nazwana instancje, np. `192.168.1.190\INSERTNEXO` – wtedy zostaw `MSSQL_PORT` pusty.
 
 ## Uruchomienie
 

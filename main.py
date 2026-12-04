@@ -6,15 +6,20 @@ from io import StringIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import psycopg
+import pymssql
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 
-app = FastAPI(title="Vendo CSV Export API")
+app = FastAPI(title="Vendo/nexo CSV Export API")
 bearer_scheme = HTTPBearer(auto_error=False)
 
-EXPORT_QUERY = """
+SOURCE_VENDO = "Vendo"
+SOURCE_NEXO = "nexo"
+DEFAULT_NEXO_START_DATE = date(2026, 11, 1)
+
+VENDO_EXPORT_QUERY = """
 WITH cfg AS (
     SELECT
         %s::date AS data_od,
@@ -205,6 +210,171 @@ ORDER BY
     dp.data_sprzedazy,
     dp.tr_fullnumer;
 """
+# Źródło: InsERT nexo (SQL Server). Dokumenty: FS, KFS oraz końcowe faktury zaliczkowe FL/KFL
+# (bez paragonów i zwykłych zaliczek – ich pozycje pokazują całe zamówienie).
+# FS/FL wg daty sprzedaży, KFS/KFL wg daty wystawienia. Kwoty w PLN (kurs dokumentu).
+# Koszt = koszt magazynowy z dokumentu + korekty kosztów (KKH), jak w raporcie
+# nexo_raport_sprzedaz_wg_asortymentow_z_korektami.sql.
+# Segment klienta / handlowiec = aktualny opiekun podstawowy klienta.
+NEXO_EXPORT_QUERY = """
+WITH Cfg AS (
+    SELECT CAST(%s AS date) AS DataOd,
+           CAST(%s AS date) AS DataDo,
+           CAST(6 AS decimal(9, 2)) AS LiczbaMiesiecy
+),
+Korekty AS (
+    SELECT kp.PozycjaDokumentuId,
+           SUM(kp.KorektaKosztuMagazynowegoWWalucieSystemowej) AS KorektaKosztu
+    FROM ModelDanychContainer.KorektyKosztowPozycji kp
+    GROUP BY kp.PozycjaDokumentuId
+),
+-- FL końcowe bez skutku magazynowego: koszt z WZ do tego samego zamówienia ZK, niezafakturowanej żadną fakturą.
+WzDlaKoncowych AS (
+    SELECT DISTINCT p.Id AS PozycjaId, pw.Id AS WzPozycjaId, pw.IloscWJednostceBazowej AS Ilosc, pw.KosztMagazynowy
+    FROM ModelDanychContainer.Dokumenty d
+    JOIN ModelDanychContainer.PozycjeDokumentu p ON p.Dokument_Id = d.Id
+    JOIN (SELECT DISTINCT p2.Dokument_Id, pz.Dokument_Id AS ZkId
+          FROM ModelDanychContainer.PozycjeDokumentu p2
+          JOIN ModelDanychContainer.RealizacjePozycji rz ON rz.PozycjaRealizujacaId = p2.Id
+          JOIN ModelDanychContainer.PozycjeDokumentu pz ON pz.Id = rz.PozycjaRealizowanaId
+          JOIN ModelDanychContainer.Dokumenty dz ON dz.Id = pz.Dokument_Id AND dz.Symbol = 'ZK') zk ON zk.Dokument_Id = d.Id
+    JOIN ModelDanychContainer.PozycjeDokumentu pzk ON pzk.Dokument_Id = zk.ZkId AND pzk.AsortymentAktualnyId = p.AsortymentAktualnyId
+    JOIN ModelDanychContainer.RealizacjePozycji r2 ON r2.PozycjaRealizowanaId = pzk.Id
+    JOIN ModelDanychContainer.PozycjeDokumentu pw ON pw.Id = r2.PozycjaRealizujacaId
+    JOIN ModelDanychContainer.Dokumenty dw ON dw.Id = pw.Dokument_Id AND dw.Symbol = 'WZ'
+    WHERE d.Symbol = 'FL' AND d.DokumentHandlowy_SprzedazZaliczkowa = 3 AND p.KosztMagazynowy = 0
+      AND NOT EXISTS (SELECT 1
+                      FROM ModelDanychContainer.RealizacjePozycji r3
+                      JOIN ModelDanychContainer.PozycjeDokumentu pf ON pf.Id = r3.PozycjaRealizujacaId
+                      JOIN ModelDanychContainer.Dokumenty df ON df.Id = pf.Dokument_Id
+                      WHERE r3.PozycjaRealizowanaId = pw.Id AND df.__MdmDiscriminator__ IN ('DokumentDS', 'DokumentKDS'))
+),
+KosztyZWZ AS (
+    SELECT w.PozycjaId,
+           SUM(w.KosztMagazynowy) / NULLIF(SUM(w.Ilosc), 0) AS KosztJedn,
+           SUM(ISNULL(k.KorektaKosztu, 0)) / NULLIF(SUM(w.Ilosc), 0) AS KorektaJedn
+    FROM WzDlaKoncowych w
+    LEFT JOIN Korekty k ON k.PozycjaDokumentuId = w.WzPozycjaId
+    GROUP BY w.PozycjaId
+),
+Linie AS (
+    SELECT d.Id AS DokumentId,
+           d.Symbol AS TypDokumentu,
+           d.NumerWewnetrzny_PelnaSygnatura AS NumerDokumentu,
+           CAST(d.DataSprzedazy AS date) AS DataSprzedazy,
+           CAST(d.DataWydaniaWystawienia AS date) AS DataWystawienia,
+           p.AsortymentAktualnyId AS AsortymentId,
+           ISNULL(f.Nazwa, ISNULL(pd.NazwaSkrocona, N'(brak klienta)')) AS Klient,
+           ISNULL(u.Nazwa, N'(brak opiekuna)') AS Segment,
+           CASE
+               WHEN NULLIF(LTRIM(os.Imie), N'') IS NOT NULL OR NULLIF(LTRIM(os.Nazwisko), N'') IS NOT NULL
+                   THEN CONCAT(LEFT(LTRIM(os.Imie), 1), N'.', LEFT(LTRIM(os.Nazwisko), 1), N'.')
+               WHEN u.Nazwa IS NOT NULL
+                   THEN CONCAT(LEFT(LTRIM(u.Nazwa), 1), N'.',
+                               SUBSTRING(LTRIM(u.Nazwa), NULLIF(CHARINDEX(N' ', LTRIM(u.Nazwa)), 0) + 1, 1), N'.')
+           END AS HandlowiecInicjaly,
+           CASE WHEN pk.Id IS NULL THEN p.IloscWJednostceBazowej ELSE pk.IloscRoznicaWJednostceBazowej END AS Ilosc,
+           ROUND(CASE WHEN pk.Id IS NULL THEN p.Wartosc_NettoPoRabacie ELSE pk.WartoscRoznica_NettoPoRabacie END * kurs.Kurs, 2) AS Netto,
+           ROUND(CASE WHEN pk.Id IS NULL THEN p.Wartosc_BruttoPoRabacie ELSE pk.WartoscRoznica_BruttoPoRabacie END * kurs.Kurs, 2) AS Brutto,
+           CASE WHEN kz.PozycjaId IS NOT NULL THEN ROUND(kz.KosztJedn * p.IloscWJednostceBazowej, 2)
+                ELSE ROUND(p.KosztMagazynowy * CASE WHEN p.WalutaKosztowId = d.Dokument_Waluta_Id THEN kurs.Kurs ELSE 1 END, 2)
+           END
+           + ISNULL(k.KorektaKosztu, 0) + ISNULL(ROUND(kz.KorektaJedn * p.IloscWJednostceBazowej, 2), 0) AS Koszt
+    FROM ModelDanychContainer.Dokumenty d
+    JOIN ModelDanychContainer.PozycjeDokumentu p ON p.Dokument_Id = d.Id
+    LEFT JOIN ModelDanychContainer.KursyWalutyDokumentu kd ON kd.Id = d.Dokument_KursWalutyDokumentu_Id
+    CROSS APPLY (SELECT CAST(CASE WHEN kd.Kurs > 0 THEN kd.Kurs / ISNULL(NULLIF(kd.LiczbaJednostek, 0), 1) ELSE 1 END AS decimal(18, 6)) AS Kurs) kurs
+    LEFT JOIN ModelDanychContainer.PozycjeDokumentu_PozycjaKorekty pk ON pk.Id = p.Id
+    LEFT JOIN Korekty k ON k.PozycjaDokumentuId = p.Id
+    LEFT JOIN KosztyZWZ kz ON kz.PozycjaId = p.Id
+    LEFT JOIN ModelDanychContainer.Podmioty pd ON pd.Id = d.PodmiotId
+    LEFT JOIN ModelDanychContainer.Firmy f ON f.Firma_Podmiot_Id = d.PodmiotId
+    OUTER APPLY (SELECT TOP (1) o2.UzytkownikId
+                 FROM ModelDanychContainer.OpiekunowiePodmiotu o2
+                 WHERE o2.PodmiotOpiekunaPodstawowego_Id = d.PodmiotId
+                 ORDER BY o2.Id) op
+    LEFT JOIN ModelDanychContainer.Uzytkownicy u ON u.Id = op.UzytkownikId
+    LEFT JOIN ModelDanychContainer.Osoby os ON os.Id = u.Osoba_Id
+    LEFT JOIN ModelDanychContainer.Dokumenty dk ON dk.Id = d.DokumentKorygowanyId
+    CROSS JOIN Cfg c
+    -- 1 = zwykła sprzedaż, 3 = faktura zaliczkowa końcowa, 4 = końcowa częściowa; korekty wg dokumentu korygowanego
+    WHERE ISNULL(ISNULL(dk.DokumentHandlowy_SprzedazZaliczkowa, d.DokumentHandlowy_SprzedazZaliczkowa), 1) IN (1, 3, 4)
+      AND (   (d.Symbol IN ('FS', 'FL') AND d.DataSprzedazy >= c.DataOd AND d.DataSprzedazy < c.DataDo)
+           OR (d.Symbol IN ('KFS', 'KFL') AND d.DataWydaniaWystawienia >= c.DataOd AND d.DataWydaniaWystawienia < c.DataDo))
+),
+DokProdukt AS (
+    SELECT DokumentId, TypDokumentu, NumerDokumentu, DataSprzedazy, DataWystawienia,
+           AsortymentId, Klient, Segment, HandlowiecInicjaly,
+           SUM(Ilosc) AS Ilosc,
+           SUM(Netto) AS Netto,
+           SUM(Brutto) AS Brutto,
+           SUM(Koszt) AS Koszt,
+           SUM(Netto - Koszt) AS Marza
+    FROM Linie
+    GROUP BY DokumentId, TypDokumentu, NumerDokumentu, DataSprzedazy, DataWystawienia,
+             AsortymentId, Klient, Segment, HandlowiecInicjaly
+),
+ProdSuma AS (
+    SELECT AsortymentId, Segment,
+           SUM(Ilosc) AS Ilosc,
+           SUM(Netto) AS Netto,
+           SUM(Brutto) AS Brutto,
+           SUM(Koszt) AS Koszt,
+           SUM(Marza) AS Marza
+    FROM DokProdukt
+    GROUP BY AsortymentId, Segment
+),
+-- Stan = przyjęcia minus rozchody (bez samych rezerwacji), wszystkie magazyny, w jednostce podstawowej.
+StanMag AS (
+    SELECT pr.Asortyment_Id AS AsortymentId,
+           SUM(pr.Ilosc - ISNULL(r.Wydano, 0)) AS Stan
+    FROM ModelDanychContainer.Przychody pr
+    OUTER APPLY (SELECT SUM(x.Ilosc) AS Wydano
+                 FROM ModelDanychContainer.Rozchody x
+                 WHERE x.PrzychodZrodlowy_Id = pr.Id
+                   AND NOT (x.Wydanie_Id IS NULL AND x.Rezerwacja_Id IS NOT NULL)) r
+    WHERE pr.Asortyment_Id IN (SELECT AsortymentId FROM ProdSuma)
+    GROUP BY pr.Asortyment_Id
+)
+SELECT
+    a.Symbol AS [Kod],
+    a.Nazwa AS [Nazwa],
+    ean.Kod AS [EAN],
+    ga.Nazwa AS [Grupa I],
+    ps.Segment AS [Segment klienta],
+    CAST(ps.Brutto AS decimal(18, 2)) AS [Brutto (*)],
+    CAST(ps.Netto AS decimal(18, 2)) AS [Sprzedaz netto [PLN]]],
+    CAST(ps.Marza AS decimal(18, 2)) AS [Marza [PLN]]],
+    CAST(CASE WHEN ps.Netto = 0 THEN NULL ELSE ps.Marza * 100.0 / ps.Netto END AS decimal(18, 2)) AS [%% marzy],
+    CAST(ps.Ilosc AS decimal(18, 3)) AS [Ilosc],
+    CAST(ISNULL(sm.Stan, 0) AS decimal(18, 3)) AS [Stan ogolny:Dane rozszerzone],
+    CAST(ps.Netto / NULLIF(c.LiczbaMiesiecy, 0) AS decimal(18, 2)) AS [Srednia sprzedaz netto [PLN]]],
+    CAST(ps.Koszt AS decimal(18, 2)) AS [Koszt [PLN]]],
+    -- Typy jak w Vendo: FL (faktura zaliczkowa końcowa) to faktura VAT, KFL jej korekta.
+    CASE WHEN dp.TypDokumentu IN ('FS', 'FL') THEN 'FV' ELSE 'KFV' END AS [Typ dokumentu],
+    dp.NumerDokumentu AS [Numer dokumentu],
+    dp.DataSprzedazy AS [Data sprzedazy],
+    dp.DataWystawienia AS [Data wystawienia],
+    dp.Klient AS [Klient],
+    dp.HandlowiecInicjaly AS [Handlowiec - inicjaly],
+    CAST(dp.Ilosc AS decimal(18, 3)) AS [Ilosc dokumentu],
+    CAST(dp.Netto AS decimal(18, 2)) AS [Sprzedaz netto dokumentu [PLN]]],
+    CAST(dp.Brutto AS decimal(18, 2)) AS [Brutto dokumentu [PLN]]],
+    CAST(dp.Koszt AS decimal(18, 2)) AS [Koszt dokumentu [PLN]]],
+    CAST(dp.Marza AS decimal(18, 2)) AS [Marza dokumentu [PLN]]]
+FROM DokProdukt dp
+JOIN ProdSuma ps ON ps.AsortymentId = dp.AsortymentId AND ps.Segment = dp.Segment
+JOIN ModelDanychContainer.Asortymenty a ON a.Id = dp.AsortymentId
+LEFT JOIN ModelDanychContainer.GrupyAsortymentu ga ON ga.Id = a.Grupa_Id
+OUTER APPLY (SELECT TOP (1) kk.Kod
+             FROM ModelDanychContainer.KodyKreskowe kk
+             JOIN ModelDanychContainer.JednostkiMiarAsortymentow jma ON jma.Id = kk.JednostkaMiaryAsortymentuZKodemPodstawowym_Id
+             WHERE jma.AsortymentPodstawowej_Id = a.Id
+             ORDER BY kk.Id) ean
+LEFT JOIN StanMag sm ON sm.AsortymentId = dp.AsortymentId
+CROSS JOIN Cfg c
+ORDER BY a.Nazwa, a.Symbol, dp.DataSprzedazy, dp.NumerDokumentu;
+"""
 CSV_HEADERS = (
     "Kod", "Nazwa", "EAN", "Grupa I", "Segment klienta", "Brutto (*)", "Sprzedaz netto [PLN]",
     "Marza [PLN]", "% marzy", "Ilosc", "Stan ogolny:Dane rozszerzone",
@@ -212,7 +382,7 @@ CSV_HEADERS = (
     "Numer dokumentu", "Data sprzedazy", "Data wystawienia", "Klient",
     "Handlowiec - inicjaly", "Ilosc dokumentu",
     "Sprzedaz netto dokumentu [PLN]", "Brutto dokumentu [PLN]",
-    "Koszt dokumentu [PLN]", "Marza dokumentu [PLN]",
+    "Koszt dokumentu [PLN]", "Marza dokumentu [PLN]", "Zrodlo",
 )
 
 
@@ -269,7 +439,32 @@ def previous_full_day(now: datetime | None = None) -> tuple[datetime, datetime]:
     return previous_day, current_day
 
 
-def database_connection() -> psycopg.Connection:
+def nexo_start_date() -> date:
+    value = os.environ.get("NEXO_START_DATE", "").strip()
+    if not value:
+        return DEFAULT_NEXO_START_DATE
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise RuntimeError(f"Nieprawidlowa data NEXO_START_DATE: {value}") from exc
+
+
+def vendo_enabled() -> bool:
+    return os.environ.get("VENDO_ENABLED", "true").strip().lower() not in ("0", "false", "no", "nie", "off")
+
+
+def split_range_by_source(start_date: date, end_date: date) -> list[tuple[str, date, date]]:
+    # Okres przed data graniczna zawsze z Vendo, od daty granicznej zawsze z nexo.
+    cutoff = nexo_start_date()
+    parts = []
+    if start_date < cutoff:
+        parts.append((SOURCE_VENDO, start_date, min(end_date, cutoff)))
+    if end_date > cutoff:
+        parts.append((SOURCE_NEXO, max(start_date, cutoff), end_date))
+    return parts
+
+
+def vendo_connection() -> psycopg.Connection:
     required_variables = (
         "POSTGRES_HOST",
         "POSTGRES_PORT",
@@ -292,11 +487,72 @@ def database_connection() -> psycopg.Connection:
     )
 
 
-def export_for_range(start_date: date, end_date: date) -> Response:
-    with database_connection() as connection:
+def nexo_connection() -> pymssql.Connection:
+    # MSSQL_HOST moze zawierac nazwana instancje, np. 192.168.1.190\INSERTNEXO (wtedy bez MSSQL_PORT).
+    # MSSQL_PASSWORD moze byc pusty (login nexo bez hasla).
+    required_variables = ("MSSQL_HOST", "MSSQL_DB", "MSSQL_USER")
+    missing_variables = [name for name in required_variables if not os.environ.get(name)]
+    if missing_variables:
+        raise RuntimeError(
+            f"Brak wymaganych zmiennych srodowiskowych: {', '.join(missing_variables)}"
+        )
+
+    connection_args = {
+        "server": os.environ["MSSQL_HOST"],
+        "database": os.environ["MSSQL_DB"],
+        "user": os.environ["MSSQL_USER"],
+        "password": os.environ.get("MSSQL_PASSWORD", ""),
+        "login_timeout": 15,
+        "timeout": 300,
+        "charset": "UTF-8",
+    }
+    if os.environ.get("MSSQL_PORT"):
+        connection_args["port"] = os.environ["MSSQL_PORT"]
+
+    return pymssql.connect(**connection_args)
+
+
+def fetch_vendo(start_date: date, end_date: date) -> list[tuple]:
+    with vendo_connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute(EXPORT_QUERY, (start_date, end_date))
-            rows = cursor.fetchall()
+            cursor.execute(VENDO_EXPORT_QUERY, (start_date, end_date))
+            return cursor.fetchall()
+
+
+def fetch_nexo(start_date: date, end_date: date) -> list[tuple]:
+    with nexo_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(NEXO_EXPORT_QUERY, (start_date.isoformat(), end_date.isoformat()))
+            return cursor.fetchall()
+
+
+FETCHERS = {SOURCE_VENDO: fetch_vendo, SOURCE_NEXO: fetch_nexo}
+
+
+def fetch_rows(start_date: date, end_date: date) -> list[tuple]:
+    parts = split_range_by_source(start_date, end_date)
+    if not vendo_enabled() and any(source == SOURCE_VENDO for source, _, _ in parts):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Pobieranie z Vendo jest wylaczone; dostepne sa tylko dane od {nexo_start_date()}",
+        )
+
+    # Wszystkie czesci sa pobierane przed zbudowaniem CSV: blad dowolnej czesci = brak pliku.
+    rows: list[tuple] = []
+    for source, part_start, part_end in parts:
+        try:
+            part_rows = FETCHERS[source](part_start, part_end)
+        except (psycopg.Error, pymssql.Error) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Nie udalo sie pobrac danych z {source} ({part_start} - {part_end})",
+            ) from exc
+        rows.extend((*row, source) for row in part_rows)
+    return rows
+
+
+def export_for_range(start_date: date, end_date: date) -> Response:
+    rows = fetch_rows(start_date, end_date)
 
     output = StringIO(newline="")
     writer = csv.writer(output, delimiter=";", lineterminator="\n")

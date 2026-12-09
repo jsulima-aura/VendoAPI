@@ -117,6 +117,12 @@ Invoke-WebRequest `
 
 Parametr `data_od` jest wlaczny, a `data_do` wylaczny. Daty nalezy podawac w formacie `YYYY-MM-DD`.
 
+Dla nexo faktury (FS/FL, w CSV jako FV) i korekty (KFS/KFL, w CSV jako KFV) sa
+filtrowane po tej samej dacie, ktora trafia do kolumny `Data sprzedazy`, a nie po
+dacie wystawienia. Kazdy wiersz spelnia `data_od <= Data sprzedazy < data_do`.
+Korekta wystawiona `2026-12-04` z data sprzedazy `2026-11-24` trafi do eksportu
+listopada (`data_od=2026-11-01`, `data_do=2026-12-01`), nie grudnia.
+
 Przykladowe zapytanie dla calego roku 2025:
 
 ```powershell
@@ -128,6 +134,17 @@ Invoke-WebRequest `
 ```
 
 W tym przykladzie `2026-01-01` jest granica wylaczona, wiec eksport obejmuje okres od 1 stycznia do 31 grudnia 2025.
+
+## Testy
+
+Testy regresji filtra nexo dzialaja bez polaczenia z baza i bez dodatkowych pakietow:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Wykonuja rzeczywisty warunek `WHERE` z zapytania nexo na danych testowych w SQLite
+(z zamiana `ISNULL` na odpowiednik `IFNULL`); nie zastepuja testu na SQL Server.
 
 ## Zatrzymanie
 

@@ -212,7 +212,7 @@ ORDER BY
 """
 # Źródło: InsERT nexo (SQL Server). Dokumenty: FS, KFS oraz końcowe faktury zaliczkowe FL/KFL
 # (bez paragonów i zwykłych zaliczek – ich pozycje pokazują całe zamówienie).
-# FS/FL wg daty sprzedaży, KFS/KFL wg daty wystawienia. Kwoty w PLN (kurs dokumentu).
+# FS/FL oraz KFS/KFL wg daty sprzedaży. Kwoty w PLN (kurs dokumentu).
 # Koszt = koszt magazynowy z dokumentu + korekty kosztów (KKH), jak w raporcie
 # nexo_raport_sprzedaz_wg_asortymentow_z_korektami.sql.
 # Segment klienta / handlowiec = aktualny opiekun podstawowy klienta.
@@ -299,8 +299,9 @@ Linie AS (
     CROSS JOIN Cfg c
     -- 1 = zwykła sprzedaż, 3 = faktura zaliczkowa końcowa, 4 = końcowa częściowa; korekty wg dokumentu korygowanego
     WHERE ISNULL(ISNULL(dk.DokumentHandlowy_SprzedazZaliczkowa, d.DokumentHandlowy_SprzedazZaliczkowa), 1) IN (1, 3, 4)
-      AND (   (d.Symbol IN ('FS', 'FL') AND d.DataSprzedazy >= c.DataOd AND d.DataSprzedazy < c.DataDo)
-           OR (d.Symbol IN ('KFS', 'KFL') AND d.DataWydaniaWystawienia >= c.DataOd AND d.DataWydaniaWystawienia < c.DataDo))
+      AND d.Symbol IN ('FS', 'FL', 'KFS', 'KFL')
+      AND d.DataSprzedazy >= c.DataOd
+      AND d.DataSprzedazy < c.DataDo
 ),
 DokProdukt AS (
     SELECT DokumentId, TypDokumentu, NumerDokumentu, DataSprzedazy, DataWystawienia,

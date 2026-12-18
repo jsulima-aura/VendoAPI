@@ -34,20 +34,27 @@ class NexoSalesDateFilterTests(unittest.TestCase):
                 SELECT 1 AS Id, ? AS Symbol, ? AS DataSprzedazy,
                        ? AS DataWydaniaWystawienia,
                        NULL AS DokumentKorygowanyId,
-                       1 AS DokumentHandlowy_SprzedazZaliczkowa
+                       ? AS DokumentHandlowy_SprzedazZaliczkowa
+            ),
+            Zal AS (
+                SELECT IFNULL(DokumentHandlowy_SprzedazZaliczkowa, 1) AS Typ FROM Dokumenty
             )
             SELECT d.DataSprzedazy, d.DataWydaniaWystawienia
             FROM Dokumenty d
             LEFT JOIN Dokumenty dk ON dk.Id = d.DokumentKorygowanyId
+            CROSS JOIN Zal zal
             CROSS JOIN (SELECT ? AS DataOd, ? AS DataDo) c
             WHERE {predicate}
         """
 
-    def selected_rows(self, symbol, sale_date, issue_date, start_date, end_date):
+    def selected_rows(
+        self, symbol, sale_date, issue_date, start_date, end_date, advance_type=1
+    ):
         connection = sqlite3.connect(":memory:")
         self.addCleanup(connection.close)
         return connection.execute(
-            self.query, (symbol, sale_date, issue_date, start_date, end_date)
+            self.query,
+            (symbol, sale_date, issue_date, advance_type, start_date, end_date),
         ).fetchall()
 
     def test_december_correction_with_november_sale_belongs_to_november(self):
@@ -82,6 +89,29 @@ class NexoSalesDateFilterTests(unittest.TestCase):
                     self.assertEqual(
                         rows, [(sale_date, issue_date)] if included else []
                     )
+
+    def test_regular_advance_invoice_uses_issue_date(self):
+        for sale_date, issue_date, included in (
+            ("2026-10-31", "2026-11-01", True),
+            ("2026-11-15", "2026-12-01", False),
+            ("2026-11-15", "2026-10-31", False),
+        ):
+            with self.subTest(sale_date=sale_date, issue_date=issue_date):
+                rows = self.selected_rows(
+                    "FL", sale_date, issue_date, "2026-11-01", "2026-12-01", 2
+                )
+                self.assertEqual(rows, [(sale_date, issue_date)] if included else [])
+
+    def test_final_advance_invoices_use_sales_date(self):
+        for advance_type in (3, 4):
+            with self.subTest(advance_type=advance_type):
+                self.assertEqual(
+                    self.selected_rows(
+                        "FL", "2026-11-24", "2026-12-04",
+                        "2026-11-01", "2026-12-01", advance_type,
+                    ),
+                    [("2026-11-24", "2026-12-04")],
+                )
 
 
 if __name__ == "__main__":

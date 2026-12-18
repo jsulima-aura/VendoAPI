@@ -210,9 +210,12 @@ ORDER BY
     dp.data_sprzedazy,
     dp.tr_fullnumer;
 """
-# Źródło: InsERT nexo (SQL Server). Dokumenty: FS, KFS oraz końcowe faktury zaliczkowe FL/KFL
-# (bez paragonów i zwykłych zaliczek – ich pozycje pokazują całe zamówienie).
-# FS/FL oraz KFS/KFL wg daty sprzedaży. Kwoty w PLN (kurs dokumentu).
+# Źródło: InsERT nexo (SQL Server). Dokumenty: FS, KFS oraz faktury zaliczkowe FL/KFL (bez paragonów).
+# Faktury zaliczkowe jak w ERP: pozycje pokazują całe zamówienie, więc wartość bierzemy z kwoty
+# zaliczki (AspektZaliczkiPozycje) – zwykła zaliczka = kwota zaliczki (ilość i koszt 0, towar nie wydany),
+# faktura końcowa = dopłata ponad zaliczki (z pełną ilością i kosztem).
+# FS/FL/KFS/KFL wg daty sprzedaży, zwykłe zaliczki FL wg daty wystawienia. Kwoty w PLN (kurs dokumentu).
+# Pozycje z asortymentem jednorazowym (np. koszt transportu) liczone pod nazwą z dokumentu.
 # Koszt = koszt magazynowy z dokumentu + korekty kosztów (KKH), jak w raporcie
 # nexo_raport_sprzedaz_wg_asortymentow_z_korektami.sql.
 # Segment klienta / handlowiec = aktualny opiekun podstawowy klienta.
@@ -264,6 +267,8 @@ Linie AS (
            CAST(d.DataSprzedazy AS date) AS DataSprzedazy,
            CAST(d.DataWydaniaWystawienia AS date) AS DataWystawienia,
            p.AsortymentAktualnyId AS AsortymentId,
+           ISNULL(CAST(p.AsortymentAktualnyId AS nvarchar(20)), N'J:' + ISNULL(ah.Nazwa, N'')) AS ProduktKlucz,
+           CASE WHEN p.AsortymentAktualnyId IS NULL THEN ISNULL(ah.Nazwa, N'(pozycja bez asortymentu)') END AS NazwaJednorazowa,
            ISNULL(f.Nazwa, ISNULL(pd.NazwaSkrocona, N'(brak klienta)')) AS Klient,
            ISNULL(u.Nazwa, N'(brak opiekuna)') AS Segment,
            CASE
@@ -273,18 +278,24 @@ Linie AS (
                    THEN CONCAT(LEFT(LTRIM(u.Nazwa), 1), N'.',
                                SUBSTRING(LTRIM(u.Nazwa), NULLIF(CHARINDEX(N' ', LTRIM(u.Nazwa)), 0) + 1, 1), N'.')
            END AS HandlowiecInicjaly,
-           CASE WHEN pk.Id IS NULL THEN p.IloscWJednostceBazowej ELSE pk.IloscRoznicaWJednostceBazowej END AS Ilosc,
-           ROUND(CASE WHEN pk.Id IS NULL THEN p.Wartosc_NettoPoRabacie ELSE pk.WartoscRoznica_NettoPoRabacie END * kurs.Kurs, 2) AS Netto,
-           ROUND(CASE WHEN pk.Id IS NULL THEN p.Wartosc_BruttoPoRabacie ELSE pk.WartoscRoznica_BruttoPoRabacie END * kurs.Kurs, 2) AS Brutto,
+           CASE WHEN zal.Typ = 2 THEN 0
+                WHEN pk.Id IS NULL THEN p.IloscWJednostceBazowej ELSE pk.IloscRoznicaWJednostceBazowej END AS Ilosc,
+           ROUND(CASE WHEN az.Id IS NOT NULL THEN az.ZaliczkaRoznica_Netto
+                      WHEN pk.Id IS NULL THEN p.Wartosc_NettoPoRabacie ELSE pk.WartoscRoznica_NettoPoRabacie END * kurs.Kurs, 2) AS Netto,
+           ROUND(CASE WHEN az.Id IS NOT NULL THEN az.ZaliczkaRoznica_Brutto
+                      WHEN pk.Id IS NULL THEN p.Wartosc_BruttoPoRabacie ELSE pk.WartoscRoznica_BruttoPoRabacie END * kurs.Kurs, 2) AS Brutto,
+           CASE WHEN zal.Typ = 2 THEN 0 ELSE
            CASE WHEN kz.PozycjaId IS NOT NULL THEN ROUND(kz.KosztJedn * p.IloscWJednostceBazowej, 2)
                 ELSE ROUND(p.KosztMagazynowy * CASE WHEN p.WalutaKosztowId = d.Dokument_Waluta_Id THEN kurs.Kurs ELSE 1 END, 2)
            END
-           + ISNULL(k.KorektaKosztu, 0) + ISNULL(ROUND(kz.KorektaJedn * p.IloscWJednostceBazowej, 2), 0) AS Koszt
+           + ISNULL(k.KorektaKosztu, 0) + ISNULL(ROUND(kz.KorektaJedn * p.IloscWJednostceBazowej, 2), 0) END AS Koszt
     FROM ModelDanychContainer.Dokumenty d
     JOIN ModelDanychContainer.PozycjeDokumentu p ON p.Dokument_Id = d.Id
     LEFT JOIN ModelDanychContainer.KursyWalutyDokumentu kd ON kd.Id = d.Dokument_KursWalutyDokumentu_Id
     CROSS APPLY (SELECT CAST(CASE WHEN kd.Kurs > 0 THEN kd.Kurs / ISNULL(NULLIF(kd.LiczbaJednostek, 0), 1) ELSE 1 END AS decimal(18, 6)) AS Kurs) kurs
     LEFT JOIN ModelDanychContainer.PozycjeDokumentu_PozycjaKorekty pk ON pk.Id = p.Id
+    LEFT JOIN ModelDanychContainer.AspektZaliczkiPozycje az ON az.PozycjaDokumentu_Id = p.Id
+    LEFT JOIN ModelDanychContainer.AsortymentyHistoria ah ON ah.Id = p.AsortymentWybranyId AND p.AsortymentAktualnyId IS NULL
     LEFT JOIN Korekty k ON k.PozycjaDokumentuId = p.Id
     LEFT JOIN KosztyZWZ kz ON kz.PozycjaId = p.Id
     LEFT JOIN ModelDanychContainer.Podmioty pd ON pd.Id = d.PodmiotId
@@ -296,16 +307,19 @@ Linie AS (
     LEFT JOIN ModelDanychContainer.Uzytkownicy u ON u.Id = op.UzytkownikId
     LEFT JOIN ModelDanychContainer.Osoby os ON os.Id = u.Osoba_Id
     LEFT JOIN ModelDanychContainer.Dokumenty dk ON dk.Id = d.DokumentKorygowanyId
+    -- 1 = zwykła sprzedaż, 2 = zwykła zaliczka, 3 = faktura zaliczkowa końcowa, 4 = końcowa częściowa;
+    -- korekty wg dokumentu korygowanego
+    CROSS APPLY (SELECT ISNULL(ISNULL(dk.DokumentHandlowy_SprzedazZaliczkowa, d.DokumentHandlowy_SprzedazZaliczkowa), 1) AS Typ) zal
     CROSS JOIN Cfg c
-    -- 1 = zwykła sprzedaż, 3 = faktura zaliczkowa końcowa, 4 = końcowa częściowa; korekty wg dokumentu korygowanego
-    WHERE ISNULL(ISNULL(dk.DokumentHandlowy_SprzedazZaliczkowa, d.DokumentHandlowy_SprzedazZaliczkowa), 1) IN (1, 3, 4)
+    WHERE zal.Typ IN (1, 2, 3, 4)
       AND d.Symbol IN ('FS', 'FL', 'KFS', 'KFL')
-      AND d.DataSprzedazy >= c.DataOd
-      AND d.DataSprzedazy < c.DataDo
+      AND (   (NOT (d.Symbol = 'FL' AND zal.Typ = 2) AND d.DataSprzedazy >= c.DataOd AND d.DataSprzedazy < c.DataDo)
+           OR (d.Symbol = 'FL' AND zal.Typ = 2
+               AND d.DataWydaniaWystawienia >= c.DataOd AND d.DataWydaniaWystawienia < c.DataDo))
 ),
 DokProdukt AS (
     SELECT DokumentId, TypDokumentu, NumerDokumentu, DataSprzedazy, DataWystawienia,
-           AsortymentId, Klient, Segment, HandlowiecInicjaly,
+           AsortymentId, ProduktKlucz, NazwaJednorazowa, Klient, Segment, HandlowiecInicjaly,
            SUM(Ilosc) AS Ilosc,
            SUM(Netto) AS Netto,
            SUM(Brutto) AS Brutto,
@@ -313,17 +327,17 @@ DokProdukt AS (
            SUM(Netto - Koszt) AS Marza
     FROM Linie
     GROUP BY DokumentId, TypDokumentu, NumerDokumentu, DataSprzedazy, DataWystawienia,
-             AsortymentId, Klient, Segment, HandlowiecInicjaly
+             AsortymentId, ProduktKlucz, NazwaJednorazowa, Klient, Segment, HandlowiecInicjaly
 ),
 ProdSuma AS (
-    SELECT AsortymentId, Segment,
+    SELECT ProduktKlucz, Segment,
            SUM(Ilosc) AS Ilosc,
            SUM(Netto) AS Netto,
            SUM(Brutto) AS Brutto,
            SUM(Koszt) AS Koszt,
            SUM(Marza) AS Marza
     FROM DokProdukt
-    GROUP BY AsortymentId, Segment
+    GROUP BY ProduktKlucz, Segment
 ),
 -- Stan = przyjęcia minus rozchody (bez samych rezerwacji), wszystkie magazyny, w jednostce podstawowej.
 StanMag AS (
@@ -334,12 +348,12 @@ StanMag AS (
                  FROM ModelDanychContainer.Rozchody x
                  WHERE x.PrzychodZrodlowy_Id = pr.Id
                    AND NOT (x.Wydanie_Id IS NULL AND x.Rezerwacja_Id IS NOT NULL)) r
-    WHERE pr.Asortyment_Id IN (SELECT AsortymentId FROM ProdSuma)
+    WHERE pr.Asortyment_Id IN (SELECT AsortymentId FROM DokProdukt)
     GROUP BY pr.Asortyment_Id
 )
 SELECT
     a.Symbol AS [Kod],
-    a.Nazwa AS [Nazwa],
+    ISNULL(a.Nazwa, dp.NazwaJednorazowa) AS [Nazwa],
     ean.Kod AS [EAN],
     ga.Nazwa AS [Grupa I],
     ps.Segment AS [Segment klienta],
@@ -351,7 +365,7 @@ SELECT
     CAST(ISNULL(sm.Stan, 0) AS decimal(18, 3)) AS [Stan ogolny:Dane rozszerzone],
     CAST(ps.Netto / NULLIF(c.LiczbaMiesiecy, 0) AS decimal(18, 2)) AS [Srednia sprzedaz netto [PLN]]],
     CAST(ps.Koszt AS decimal(18, 2)) AS [Koszt [PLN]]],
-    -- Typy jak w Vendo: FL (faktura zaliczkowa końcowa) to faktura VAT, KFL jej korekta.
+    -- Typy jak w Vendo: FL (faktura zaliczkowa) to faktura VAT, KFL jej korekta.
     CASE WHEN dp.TypDokumentu IN ('FS', 'FL') THEN 'FV' ELSE 'KFV' END AS [Typ dokumentu],
     dp.NumerDokumentu AS [Numer dokumentu],
     dp.DataSprzedazy AS [Data sprzedazy],
@@ -364,8 +378,8 @@ SELECT
     CAST(dp.Koszt AS decimal(18, 2)) AS [Koszt dokumentu [PLN]]],
     CAST(dp.Marza AS decimal(18, 2)) AS [Marza dokumentu [PLN]]]
 FROM DokProdukt dp
-JOIN ProdSuma ps ON ps.AsortymentId = dp.AsortymentId AND ps.Segment = dp.Segment
-JOIN ModelDanychContainer.Asortymenty a ON a.Id = dp.AsortymentId
+JOIN ProdSuma ps ON ps.ProduktKlucz = dp.ProduktKlucz AND ps.Segment = dp.Segment
+LEFT JOIN ModelDanychContainer.Asortymenty a ON a.Id = dp.AsortymentId
 LEFT JOIN ModelDanychContainer.GrupyAsortymentu ga ON ga.Id = a.Grupa_Id
 OUTER APPLY (SELECT TOP (1) kk.Kod
              FROM ModelDanychContainer.KodyKreskowe kk
@@ -374,7 +388,7 @@ OUTER APPLY (SELECT TOP (1) kk.Kod
              ORDER BY kk.Id) ean
 LEFT JOIN StanMag sm ON sm.AsortymentId = dp.AsortymentId
 CROSS JOIN Cfg c
-ORDER BY a.Nazwa, a.Symbol, dp.DataSprzedazy, dp.NumerDokumentu;
+ORDER BY ISNULL(a.Nazwa, dp.NazwaJednorazowa), a.Symbol, dp.DataSprzedazy, dp.NumerDokumentu;
 """
 CSV_HEADERS = (
     "Kod", "Nazwa", "EAN", "Grupa I", "Segment klienta", "Brutto (*)", "Sprzedaz netto [PLN]",

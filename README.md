@@ -119,9 +119,15 @@ Parametr `data_od` jest wlaczny, a `data_do` wylaczny. Daty nalezy podawac w for
 
 Dla nexo faktury (FS/FL, w CSV jako FV) i korekty (KFS/KFL, w CSV jako KFV) sa
 filtrowane po tej samej dacie, ktora trafia do kolumny `Data sprzedazy`, a nie po
-dacie wystawienia. Kazdy wiersz spelnia `data_od <= Data sprzedazy < data_do`.
+dacie wystawienia. Kazdy taki wiersz spelnia `data_od <= Data sprzedazy < data_do`.
 Korekta wystawiona `2026-12-04` z data sprzedazy `2026-11-24` trafi do eksportu
 listopada (`data_od=2026-11-01`, `data_do=2026-12-01`), nie grudnia.
+
+Wyjatkiem sa zwykle faktury zaliczkowe FL, filtrowane po `Data wystawienia`. Ich
+wartosc to kwota zaliczki, a ilosc i koszt wynosza 0 (towar nie zostal wydany).
+Faktura zaliczkowa koncowa pokazuje tylko doplate ponad wczesniejsze zaliczki,
+z pelna iloscia i kosztem. Pozycje bez asortymentu w kartotece (np. koszt
+transportu) trafiaja do eksportu pod nazwa z dokumentu, z pustym `Kod`.
 
 Przykladowe zapytanie dla calego roku 2025:
 

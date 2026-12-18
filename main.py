@@ -314,6 +314,8 @@ Linie AS (
     CROSS JOIN Cfg c
     WHERE zal.Typ IN (1, 2, 3, 4)
       AND d.Symbol IN ('FS', 'FL', 'KFS', 'KFL')
+      -- Seria N/ jest pomijana (nie wchodzi do sprzedaży w ERP).
+      AND ISNULL(d.NumerWewnetrzny_PelnaSygnatura, N'') NOT LIKE N'N/%%'
       AND (   (d.DataSprzedazy >= c.DataOd AND d.DataSprzedazy < c.DataDo)
            OR (d.DataWydaniaWystawienia >= c.DataOd AND d.DataWydaniaWystawienia < c.DataDo))
 ),

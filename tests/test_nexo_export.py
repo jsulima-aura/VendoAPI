@@ -25,16 +25,20 @@ class NexoSalesDateFilterTests(unittest.TestCase):
         lines_query = query.split("\nLinie AS (", 1)[1].split(
             "\n),\nDokProdukt AS (", 1
         )[0]
-        # Only the null-coalescing function differs in this SQL predicate.
-        predicate = lines_query.rsplit("\n    WHERE ", 1)[1].replace(
-            "ISNULL(", "IFNULL("
+        # SQLite equivalents: IFNULL, plain string literals and a single % (%% is the pymssql escape).
+        predicate = (
+            lines_query.rsplit("\n    WHERE ", 1)[1]
+            .replace("ISNULL(", "IFNULL(")
+            .replace("N'", "'")
+            .replace("%%", "%")
         )
         cls.query = f"""
             WITH Dokumenty AS (
                 SELECT 1 AS Id, ? AS Symbol, ? AS DataSprzedazy,
                        ? AS DataWydaniaWystawienia,
                        NULL AS DokumentKorygowanyId,
-                       ? AS DokumentHandlowy_SprzedazZaliczkowa
+                       ? AS DokumentHandlowy_SprzedazZaliczkowa,
+                       ? AS NumerWewnetrzny_PelnaSygnatura
             ),
             Zal AS (
                 SELECT IFNULL(DokumentHandlowy_SprzedazZaliczkowa, 1) AS Typ FROM Dokumenty
@@ -48,14 +52,30 @@ class NexoSalesDateFilterTests(unittest.TestCase):
         """
 
     def selected_rows(
-        self, symbol, sale_date, issue_date, start_date, end_date, advance_type=1
+        self, symbol, sale_date, issue_date, start_date, end_date, advance_type=1,
+        number="FS 1/11/2026",
     ):
         connection = sqlite3.connect(":memory:")
         self.addCleanup(connection.close)
         return connection.execute(
             self.query,
-            (symbol, sale_date, issue_date, advance_type, start_date, end_date),
+            (symbol, sale_date, issue_date, advance_type, number, start_date, end_date),
         ).fetchall()
+
+    def test_n_series_is_excluded(self):
+        for number, expected in (
+            ("N/ 292/11/2026", []),
+            ("FS 292/11/2026", [("2026-11-15", "2026-11-15")]),
+            (None, [("2026-11-15", "2026-11-15")]),
+        ):
+            with self.subTest(number=number):
+                self.assertEqual(
+                    self.selected_rows(
+                        "FS", "2026-11-15", "2026-11-15",
+                        "2026-11-01", "2026-12-01", number=number,
+                    ),
+                    expected,
+                )
 
     def test_document_crossing_months_is_in_both_exports(self):
         for symbol in ("FS", "FL", "KFS", "KFL"):

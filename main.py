@@ -198,7 +198,10 @@ SELECT
     ROUND(dp.netto_dokumentu, 2) AS "Sprzedaz netto dokumentu [PLN]",
     ROUND(dp.brutto_dokumentu, 2) AS "Brutto dokumentu [PLN]",
     ROUND(dp.koszt_dokumentu, 2) AS "Koszt dokumentu [PLN]",
-    ROUND(dp.marza_dokumentu, 2) AS "Marza dokumentu [PLN]"
+    ROUND(dp.marza_dokumentu, 2) AS "Marza dokumentu [PLN]",
+    -- Brak danych o zaliczkach i rozliczeniach w eksporcie z Vendo.
+    NULL AS "Rodzaj sprzedazy",
+    NULL AS "Rozliczony"
 FROM dok_produkt dp
 JOIN prod_suma ps ON ps.ttw_idtowaru = dp.ttw_idtowaru
                  AND ps.segment_klienta = dp.segment_klienta
@@ -280,6 +283,7 @@ Linie AS (
                    THEN CONCAT(LEFT(LTRIM(u.Nazwa), 1), N'.',
                                SUBSTRING(LTRIM(u.Nazwa), NULLIF(CHARINDEX(N' ', LTRIM(u.Nazwa)), 0) + 1, 1), N'.')
            END AS HandlowiecInicjaly,
+           zal.Typ AS TypSprzedazy,
            CASE WHEN zal.Typ = 2 THEN 0
                 WHEN pk.Id IS NULL THEN p.IloscWJednostceBazowej ELSE pk.IloscRoznicaWJednostceBazowej END AS Ilosc,
            ROUND(CASE WHEN az.Id IS NOT NULL THEN az.ZaliczkaRoznica_Netto
@@ -322,7 +326,7 @@ Linie AS (
 ),
 DokProdukt AS (
     SELECT DokumentId, TypDokumentu, NumerDokumentu, DataSprzedazy, DataWystawienia,
-           AsortymentId, ProduktKlucz, NazwaJednorazowa, Klient, Segment, HandlowiecInicjaly,
+           AsortymentId, ProduktKlucz, NazwaJednorazowa, Klient, Segment, HandlowiecInicjaly, TypSprzedazy,
            SUM(Ilosc) AS Ilosc,
            SUM(Netto) AS Netto,
            SUM(Brutto) AS Brutto,
@@ -330,7 +334,7 @@ DokProdukt AS (
            SUM(Netto - Koszt) AS Marza
     FROM Linie
     GROUP BY DokumentId, TypDokumentu, NumerDokumentu, DataSprzedazy, DataWystawienia,
-             AsortymentId, ProduktKlucz, NazwaJednorazowa, Klient, Segment, HandlowiecInicjaly
+             AsortymentId, ProduktKlucz, NazwaJednorazowa, Klient, Segment, HandlowiecInicjaly, TypSprzedazy
 ),
 ProdSuma AS (
     SELECT ProduktKlucz, Segment,
@@ -379,7 +383,18 @@ SELECT
     CAST(dp.Netto AS decimal(18, 2)) AS [Sprzedaz netto dokumentu [PLN]]],
     CAST(dp.Brutto AS decimal(18, 2)) AS [Brutto dokumentu [PLN]]],
     CAST(dp.Koszt AS decimal(18, 2)) AS [Koszt dokumentu [PLN]]],
-    CAST(dp.Marza AS decimal(18, 2)) AS [Marza dokumentu [PLN]]]
+    CAST(dp.Marza AS decimal(18, 2)) AS [Marza dokumentu [PLN]]],
+    -- Dla korekt rodzaj wg dokumentu korygowanego.
+    CASE dp.TypSprzedazy WHEN 2 THEN 'zaliczka'
+                         WHEN 3 THEN 'zaliczka koncowa'
+                         WHEN 4 THEN 'zaliczka koncowa czesciowa'
+                         ELSE 'sprzedaz' END AS [Rodzaj sprzedazy],
+    -- Stan na moment eksportu: 'nie', gdy rozrachunek dokumentu ma jeszcze kwotę pozostałą do zapłaty
+    -- (dokumenty bez rozrachunku mają zerową wartość, więc są rozliczone).
+    CASE WHEN EXISTS (SELECT 1
+                      FROM ModelDanychContainer.Rozrachunki r
+                      WHERE r.Dokument_Id = dp.DokumentId AND r.KwotaPozostala <> 0)
+         THEN 'nie' ELSE 'tak' END AS [Rozliczony]
 FROM DokProdukt dp
 JOIN ProdSuma ps ON ps.ProduktKlucz = dp.ProduktKlucz AND ps.Segment = dp.Segment
 LEFT JOIN ModelDanychContainer.Asortymenty a ON a.Id = dp.AsortymentId
@@ -401,7 +416,10 @@ CSV_HEADERS = (
     "Handlowiec - inicjaly", "Ilosc dokumentu",
     "Sprzedaz netto dokumentu [PLN]", "Brutto dokumentu [PLN]",
     "Koszt dokumentu [PLN]", "Marza dokumentu [PLN]", "Zrodlo",
+    "Rodzaj sprzedazy", "Rozliczony",
 )
+# Zapytania zwracają kolumny bez "Zrodlo"; jest ono wstawiane w tym miejscu.
+SOURCE_COLUMN_INDEX = CSV_HEADERS.index("Zrodlo")
 
 
 def require_api_token(
@@ -565,7 +583,10 @@ def fetch_rows(start_date: date, end_date: date) -> list[tuple]:
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Nie udalo sie pobrac danych z {source} ({part_start} - {part_end})",
             ) from exc
-        rows.extend((*row, source) for row in part_rows)
+        rows.extend(
+            (*row[:SOURCE_COLUMN_INDEX], source, *row[SOURCE_COLUMN_INDEX:])
+            for row in part_rows
+        )
     return rows
 
 

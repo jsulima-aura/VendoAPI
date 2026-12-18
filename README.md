@@ -131,6 +131,16 @@ Zwykle faktury zaliczkowe FL maja jako wartosc kwote zaliczki, a ilosc i koszt 0
 Dokumenty z numerem zaczynajacym sie od `N/` sa pomijane (nie wchodza do sprzedazy w ERP).
 Kwoty dokumentow w walutach sa przeliczane na PLN po kursie VAT (jak w rejestrze VAT w ERP),
 a gdy dokument go nie ma – po kursie dokumentu.
+
+Ostatnie kolumny CSV (po `Zrodlo`) sa wypelniane tylko dla nexo, dla Vendo sa puste:
+
+- `Rodzaj sprzedazy` – `sprzedaz`, `zaliczka`, `zaliczka koncowa` lub
+  `zaliczka koncowa czesciowa`; korekty (KFV) maja rodzaj dokumentu korygowanego.
+- `Rozliczony` – `nie`, gdy dokument ma jeszcze kwote pozostala do zaplaty (dla korekt:
+  do zwrotu), w przeciwnym razie `tak`. To stan na moment pobrania eksportu, wiec
+  zmienia sie po zaksiegowaniu platnosci – aby go odswiezyc, trzeba ponownie pobrac okres.
+
+Nieoplacone zaliczki to wiersze z `Rodzaj sprzedazy = zaliczka` i `Rozliczony = nie`.
 Faktura zaliczkowa koncowa pokazuje tylko doplate ponad wczesniejsze zaliczki,
 z pelna iloscia i kosztem. Pozycje bez asortymentu w kartotece (np. koszt
 transportu) trafiaja do eksportu pod nazwa z dokumentu, z pustym `Kod`.

@@ -129,6 +129,8 @@ po filtrowaniu wg jednej daty nalezy liczyc sumy z kolumn dokumentu
 
 Zwykle faktury zaliczkowe FL maja jako wartosc kwote zaliczki, a ilosc i koszt 0 (towar nie zostal wydany).
 Dokumenty z numerem zaczynajacym sie od `N/` sa pomijane (nie wchodza do sprzedazy w ERP).
+Kwoty dokumentow w walutach sa przeliczane na PLN po kursie VAT (jak w rejestrze VAT w ERP),
+a gdy dokument go nie ma – po kursie dokumentu.
 Faktura zaliczkowa koncowa pokazuje tylko doplate ponad wczesniejsze zaliczki,
 z pelna iloscia i kosztem. Pozycje bez asortymentu w kartotece (np. koszt
 transportu) trafiaja do eksportu pod nazwa z dokumentu, z pustym `Kod`.

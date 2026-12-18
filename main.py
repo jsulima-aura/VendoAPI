@@ -215,7 +215,8 @@ ORDER BY
 # zaliczki (AspektZaliczkiPozycje) – zwykła zaliczka = kwota zaliczki (ilość i koszt 0, towar nie wydany),
 # faktura końcowa = dopłata ponad zaliczki (z pełną ilością i kosztem).
 # Dokument trafia do eksportu, gdy w zakresie jest data sprzedaży LUB data wystawienia – aplikacja
-# korzystająca z API sama wybiera, po której dacie filtruje. Kwoty w PLN (kurs dokumentu).
+# korzystająca z API sama wybiera, po której dacie filtruje. Kwoty w PLN po kursie VAT
+# (jak rejestr VAT w ERP), a gdy go brak – po kursie dokumentu.
 # Pozycje z asortymentem jednorazowym (np. koszt transportu) liczone pod nazwą z dokumentu.
 # Koszt = koszt magazynowy z dokumentu + korekty kosztów (KKH), jak w raporcie
 # nexo_raport_sprzedaz_wg_asortymentow_z_korektami.sql.
@@ -292,7 +293,7 @@ Linie AS (
            + ISNULL(k.KorektaKosztu, 0) + ISNULL(ROUND(kz.KorektaJedn * p.IloscWJednostceBazowej, 2), 0) END AS Koszt
     FROM ModelDanychContainer.Dokumenty d
     JOIN ModelDanychContainer.PozycjeDokumentu p ON p.Dokument_Id = d.Id
-    LEFT JOIN ModelDanychContainer.KursyWalutyDokumentu kd ON kd.Id = d.Dokument_KursWalutyDokumentu_Id
+    LEFT JOIN ModelDanychContainer.KursyWalutyDokumentu kd ON kd.Id = ISNULL(d.Dokument_KursWalutyVat_Id, d.Dokument_KursWalutyDokumentu_Id)
     CROSS APPLY (SELECT CAST(CASE WHEN kd.Kurs > 0 THEN kd.Kurs / ISNULL(NULLIF(kd.LiczbaJednostek, 0), 1) ELSE 1 END AS decimal(18, 6)) AS Kurs) kurs
     LEFT JOIN ModelDanychContainer.PozycjeDokumentu_PozycjaKorekty pk ON pk.Id = p.Id
     LEFT JOIN ModelDanychContainer.AspektZaliczkiPozycje az ON az.PozycjaDokumentu_Id = p.Id

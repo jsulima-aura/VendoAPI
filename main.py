@@ -214,7 +214,8 @@ ORDER BY
 # Faktury zaliczkowe jak w ERP: pozycje pokazują całe zamówienie, więc wartość bierzemy z kwoty
 # zaliczki (AspektZaliczkiPozycje) – zwykła zaliczka = kwota zaliczki (ilość i koszt 0, towar nie wydany),
 # faktura końcowa = dopłata ponad zaliczki (z pełną ilością i kosztem).
-# FS/FL/KFS/KFL wg daty sprzedaży, zwykłe zaliczki FL wg daty wystawienia. Kwoty w PLN (kurs dokumentu).
+# Dokument trafia do eksportu, gdy w zakresie jest data sprzedaży LUB data wystawienia – aplikacja
+# korzystająca z API sama wybiera, po której dacie filtruje. Kwoty w PLN (kurs dokumentu).
 # Pozycje z asortymentem jednorazowym (np. koszt transportu) liczone pod nazwą z dokumentu.
 # Koszt = koszt magazynowy z dokumentu + korekty kosztów (KKH), jak w raporcie
 # nexo_raport_sprzedaz_wg_asortymentow_z_korektami.sql.
@@ -313,9 +314,8 @@ Linie AS (
     CROSS JOIN Cfg c
     WHERE zal.Typ IN (1, 2, 3, 4)
       AND d.Symbol IN ('FS', 'FL', 'KFS', 'KFL')
-      AND (   (NOT (d.Symbol = 'FL' AND zal.Typ = 2) AND d.DataSprzedazy >= c.DataOd AND d.DataSprzedazy < c.DataDo)
-           OR (d.Symbol = 'FL' AND zal.Typ = 2
-               AND d.DataWydaniaWystawienia >= c.DataOd AND d.DataWydaniaWystawienia < c.DataDo))
+      AND (   (d.DataSprzedazy >= c.DataOd AND d.DataSprzedazy < c.DataDo)
+           OR (d.DataWydaniaWystawienia >= c.DataOd AND d.DataWydaniaWystawienia < c.DataDo))
 ),
 DokProdukt AS (
     SELECT DokumentId, TypDokumentu, NumerDokumentu, DataSprzedazy, DataWystawienia,

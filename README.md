@@ -117,14 +117,17 @@ Invoke-WebRequest `
 
 Parametr `data_od` jest wlaczny, a `data_do` wylaczny. Daty nalezy podawac w formacie `YYYY-MM-DD`.
 
-Dla nexo faktury (FS/FL, w CSV jako FV) i korekty (KFS/KFL, w CSV jako KFV) sa
-filtrowane po tej samej dacie, ktora trafia do kolumny `Data sprzedazy`, a nie po
-dacie wystawienia. Kazdy taki wiersz spelnia `data_od <= Data sprzedazy < data_do`.
-Korekta wystawiona `2026-12-04` z data sprzedazy `2026-11-24` trafi do eksportu
-listopada (`data_od=2026-11-01`, `data_do=2026-12-01`), nie grudnia.
+Dla nexo dokument (faktury FS/FL w CSV jako FV, korekty KFS/KFL jako KFV) trafia do
+eksportu, gdy w zakresie `data_od <= data < data_do` jest jego data sprzedazy LUB data
+wystawienia. Obie daty sa w kolumnach `Data sprzedazy` i `Data wystawienia`, a
+aplikacja korzystajaca z API sama filtruje po wybranej dacie. Ten sam dokument moze
+wiec pojawic sie w dwoch eksportach, np. korekta z data sprzedazy `2026-11-24`
+wystawiona `2026-12-04` jest i w eksporcie listopada, i grudnia. Kolumny sum
+produktowych (np. `Sprzedaz netto [PLN]`) obejmuja wszystkie zwrocone dokumenty, wiec
+po filtrowaniu wg jednej daty nalezy liczyc sumy z kolumn dokumentu
+(`Sprzedaz netto dokumentu [PLN]` itd.).
 
-Wyjatkiem sa zwykle faktury zaliczkowe FL, filtrowane po `Data wystawienia`. Ich
-wartosc to kwota zaliczki, a ilosc i koszt wynosza 0 (towar nie zostal wydany).
+Zwykle faktury zaliczkowe FL maja jako wartosc kwote zaliczki, a ilosc i koszt 0 (towar nie zostal wydany).
 Faktura zaliczkowa koncowa pokazuje tylko doplate ponad wczesniejsze zaliczki,
 z pelna iloscia i kosztem. Pozycje bez asortymentu w kartotece (np. koszt
 transportu) trafiaja do eksportu pod nazwa z dokumentu, z pustym `Kod`.

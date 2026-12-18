@@ -57,62 +57,54 @@ class NexoSalesDateFilterTests(unittest.TestCase):
             (symbol, sale_date, issue_date, advance_type, start_date, end_date),
         ).fetchall()
 
-    def test_december_correction_with_november_sale_belongs_to_november(self):
-        for symbol in ("KFS", "KFL"):
-            for start, end, expected in (
-                ("2026-11-01", "2026-12-01", [("2026-11-24", "2026-12-04")]),
-                ("2026-12-01", "2027-01-01", []),
+    def test_document_crossing_months_is_in_both_exports(self):
+        for symbol in ("FS", "FL", "KFS", "KFL"):
+            for start, end in (
+                ("2026-11-01", "2026-12-01"),
+                ("2026-12-01", "2027-01-01"),
             ):
                 with self.subTest(symbol=symbol, start=start):
                     self.assertEqual(
                         self.selected_rows(
                             symbol, "2026-11-24", "2026-12-04", start, end
                         ),
-                        expected,
+                        [("2026-11-24", "2026-12-04")],
                     )
 
-    def test_all_invoice_types_use_sales_date_with_exclusive_upper_bound(self):
+    def test_sales_or_issue_date_in_range_with_exclusive_upper_bound(self):
         for symbol in ("FS", "FL", "KFS", "KFL"):
-            for sale_date, issue_date, included in (
-                ("2026-10-31", "2026-11-15", False),
-                ("2026-11-01", "2026-12-04", True),
-                ("2026-11-24", "2026-10-31", True),
-                ("2026-11-30T23:59:59", "2026-12-04", True),
-                ("2026-12-01", "2026-11-15", False),
-                ("2026-12-02", "2026-11-15", False),
-                (None, "2026-11-15", False),
-            ):
-                with self.subTest(symbol=symbol, sale_date=sale_date):
-                    rows = self.selected_rows(
-                        symbol, sale_date, issue_date, "2026-11-01", "2026-12-01"
-                    )
-                    self.assertEqual(
-                        rows, [(sale_date, issue_date)] if included else []
-                    )
+            for advance_type in (1, 2, 3, 4):
+                for sale_date, issue_date, included in (
+                    ("2026-10-31", "2026-11-15", True),
+                    ("2026-11-24", "2026-10-31", True),
+                    ("2026-11-30T23:59:59", "2026-12-04", True),
+                    ("2026-10-31", "2026-12-01", False),
+                    ("2026-12-01", "2026-10-31", False),
+                    (None, "2026-11-15", True),
+                    (None, "2026-12-01", False),
+                ):
+                    with self.subTest(
+                        symbol=symbol, advance_type=advance_type,
+                        sale_date=sale_date, issue_date=issue_date,
+                    ):
+                        rows = self.selected_rows(
+                            symbol, sale_date, issue_date,
+                            "2026-11-01", "2026-12-01", advance_type,
+                        )
+                        self.assertEqual(
+                            rows, [(sale_date, issue_date)] if included else []
+                        )
 
-    def test_regular_advance_invoice_uses_issue_date(self):
-        for sale_date, issue_date, included in (
-            ("2026-10-31", "2026-11-01", True),
-            ("2026-11-15", "2026-12-01", False),
-            ("2026-11-15", "2026-10-31", False),
-        ):
-            with self.subTest(sale_date=sale_date, issue_date=issue_date):
-                rows = self.selected_rows(
-                    "FL", sale_date, issue_date, "2026-11-01", "2026-12-01", 2
-                )
-                self.assertEqual(rows, [(sale_date, issue_date)] if included else [])
-
-    def test_final_advance_invoices_use_sales_date(self):
-        for advance_type in (3, 4):
-            with self.subTest(advance_type=advance_type):
+    def test_receipts_and_other_advance_types_are_excluded(self):
+        for symbol, advance_type in (("PA", 1), ("FL", 5)):
+            with self.subTest(symbol=symbol, advance_type=advance_type):
                 self.assertEqual(
                     self.selected_rows(
-                        "FL", "2026-11-24", "2026-12-04",
+                        symbol, "2026-11-15", "2026-11-15",
                         "2026-11-01", "2026-12-01", advance_type,
                     ),
-                    [("2026-11-24", "2026-12-04")],
+                    [],
                 )
-
 
 if __name__ == "__main__":
     unittest.main()
